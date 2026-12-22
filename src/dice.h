@@ -67,6 +67,7 @@
 #define MAX_GAL             64
 #define MAX_STREAM          64
 #define GSL_WORKSPACE_SIZE  100000
+#define EDDINGTON_NBIN      10000
 #define NSTORAGE            8
 
 
@@ -225,6 +226,8 @@ typedef struct {
         int                 *comp_jeans_mass_cut;
         int                 *comp_jeans_anisotropy_model;
         int                 *comp_epicycle;
+        int                 *comp_eddington;
+        int                 *comp_eddington_gauss;
         int                 *comp_metal_gradient;
         int                 *comp_excavate;
         double              *comp_sfr;
@@ -302,6 +305,11 @@ typedef struct {
         double      **vr2_tilted_mixed;
         double      **vz2_tilted_mixed;
         double      **vtheta2_mixed;
+        // Eddington distribution function tables of a spherical component
+        double      *eddington_psi;
+        double      *eddington_df;
+        double      *eddington_maxp;
+        double eddington_lrmin, eddington_dlr, eddington_de;
         // Particle Mesh gaussian field grid
         double              ***gaussian_field;
         // Gas midplane density grid
@@ -683,6 +691,8 @@ static double dv2a_r_2D_func(double, void *);
 void fill_jeans_3D_grid (galaxy *, int);
 double get_jeans_3D_cic(galaxy *, double, double, double **);
 double jeans_3D_h_func(galaxy *, double, double, int);
+void fill_eddington_df(galaxy *, int);
+double eddington_speed_func(galaxy *, double, int);
 double sigma2_theta_epicycle_func(galaxy *, double, double);
 double v2a_r_toomre(galaxy *, double, double, int);
 double toomre(galaxy *, double, double, int);

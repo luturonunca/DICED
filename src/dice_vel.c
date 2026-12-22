@@ -552,6 +552,218 @@ double get_jeans_3D_cic(galaxy *gal, double r, double z, double **array) {
   return v_interp;
 }
 
+// Derivative on a non-uniform grid, as numpy.gradient (edge_order=1)
+static void eddington_gradient(double *f, double *x, double *df, int n) {
+  int k;
+  double h1, h2;
+
+  df[0] = (f[1] - f[0]) / (x[1] - x[0]);
+  df[n - 1] = (f[n - 1] - f[n - 2]) / (x[n - 1] - x[n - 2]);
+  for (k = 1; k < n - 1; k++) {
+    h1 = x[k] - x[k - 1];
+    h2 = x[k + 1] - x[k];
+    df[k] = -h2 / (h1 * (h1 + h2)) * f[k - 1] + (h2 - h1) / (h1 * h2) * f[k] +
+            h1 / (h2 * (h1 + h2)) * f[k + 1];
+  }
+}
+
+// This function tabulates the isotropic distribution function f(E) of a
+// spherical component by Eddington inversion (Binney & Tremaine 2008, eq.
+// 4.46b) in the spherical potential psi(r) of the whole galaxy. Ported from
+// clumpIC (nbopy, Errani & Penarrubia 2020).
+void fill_eddington_df(galaxy *gal, int component) {
+  int k, m, n, c, nbin, nneg;
+  unsigned long int i;
+  double e, a, b, wa, wb, ga, s, f, p, maxp, m_halo, m_other, outer;
+  double cos_t, phi_dir, rr;
+  double *rad, *nu, *dndp, *d2nd2p, *dm, *dmr;
+
+  nbin = EDDINGTON_NBIN;
+  rad = calloc(nbin, sizeof(double));
+  nu = calloc(nbin, sizeof(double));
+  dndp = calloc(nbin, sizeof(double));
+  d2nd2p = calloc(nbin, sizeof(double));
+  dm = calloc(nbin, sizeof(double));
+  dmr = calloc(nbin, sizeof(double));
+  gal->eddington_psi = calloc(nbin, sizeof(double));
+  gal->eddington_df = calloc(nbin, sizeof(double));
+  gal->eddington_maxp = calloc(nbin, sizeof(double));
+  if (!rad || !nu || !dndp || !d2nd2p || !dm || !dmr || !gal->eddington_psi ||
+      !gal->eddington_df || !gal->eddington_maxp) {
+    fprintf(stderr, "[Error] Unable to allocate Eddington arrays\n");
+    exit(0);
+  }
+
+  // Density of the component, with its cut, on log-spaced radii
+  gal->eddington_lrmin = log(1e-3 * gal->comp_scale_length[component]);
+  gal->eddington_dlr =
+      (log(2.0 * gal->comp_cut[component]) - gal->eddington_lrmin) / (nbin - 1);
+  for (k = 0; k < nbin; k++) {
+    rad[k] = exp(gal->eddington_lrmin + k * gal->eddington_dlr);
+    nu[k] = density_functions_pool(gal, rad[k], 0., 0., 1,
+                                   gal->comp_model[component], component);
+  }
+
+  if (gal->comp_eddington_gauss[component] == 1) {
+    // Shell theorem: psi(r) = G M(<r)/r + G int_r^inf dM/r', with the
+    // analytic density of this component and the potential particles of the
+    // other components (spherically averaged)
+    outer = 0.;
+    for (c = 0; c < AllVars.MaxCompNumber; c++) {
+      if (c == component || gal->comp_npart_pot[c] == 0)
+        continue;
+      for (i = gal->comp_start_part[c];
+           i < gal->comp_start_part[c] + gal->comp_npart_pot[c]; i++) {
+        n = (int)ceil((log(gal->r_sph[i]) - gal->eddington_lrmin) /
+                      gal->eddington_dlr);
+        if (n < 0)
+          n = 0;
+        if (n >= nbin) {
+          outer += gal->mass[i] / gal->r_sph[i];
+          continue;
+        }
+        dm[n] += gal->mass[i];
+        dmr[n] += gal->mass[i] / gal->r_sph[i];
+      }
+    }
+    m_halo = 4.0 / 3.0 * pi * nu[0] * pow(rad[0], 3.0);
+    m_other = dm[0];
+    for (k = 0; k < nbin; k++) {
+      if (k > 0) {
+        m_halo += 2.0 * pi *
+                  (nu[k - 1] * rad[k - 1] * rad[k - 1] + nu[k] * rad[k] * rad[k]) *
+                  (rad[k] - rad[k - 1]);
+        m_other += dm[k];
+      }
+      gal->eddington_psi[k] = G * (m_halo + m_other) / rad[k];
+    }
+    outer *= G;
+    for (k = nbin - 1; k >= 0; k--) {
+      gal->eddington_psi[k] += outer;
+      if (k > 0)
+        outer += G * (2.0 * pi * (nu[k - 1] * rad[k - 1] + nu[k] * rad[k]) *
+                          (rad[k] - rad[k - 1]) +
+                      dmr[k]);
+    }
+  } else {
+    // Potential grids averaged over 16 x 32 directions
+    for (k = 0; k < nbin; k++) {
+      for (n = 0; n < 512; n++) {
+        cos_t = -1.0 + (2.0 * (n / 32) + 1.0) / 16.0;
+        phi_dir = 2.0 * pi * ((n % 32) + 0.5) / 32.0;
+        rr = rad[k] * sqrt(1.0 - cos_t * cos_t);
+        gal->eddington_psi[k] -=
+            galaxy_total_potential(gal, rr * cos(phi_dir), rr * sin(phi_dir),
+                                   rad[k] * cos_t, 0, 0) /
+            512.;
+      }
+    }
+  }
+
+  eddington_gradient(nu, gal->eddington_psi, dndp, nbin);
+  eddington_gradient(dndp, gal->eddington_psi, d2nd2p, nbin);
+
+  // f(E) = 1/(sqrt(8) pi^2) int_0^E d2nu/dpsi2 dpsi / sqrt(E - psi), with
+  // d2nu/dpsi2 linear between grid points: the integral is exact on each
+  // segment, and constant below the outermost psi (as numpy.interp)
+  gal->eddington_de = gal->eddington_psi[0] / nbin;
+  nneg = 0;
+  for (m = 0; m < nbin; m++) {
+    e = (m + 1) * gal->eddington_de;
+    b = min(e, gal->eddington_psi[nbin - 1]);
+    f = 2.0 * d2nd2p[nbin - 1] * (sqrt(e) - sqrt(e - b));
+    for (k = nbin - 1; k > 0 && gal->eddington_psi[k] < e; k--) {
+      a = gal->eddington_psi[k];
+      b = min(gal->eddington_psi[k - 1], e);
+      s = (d2nd2p[k - 1] - d2nd2p[k]) /
+          (gal->eddington_psi[k - 1] - gal->eddington_psi[k]);
+      ga = d2nd2p[k] + s * (e - a);
+      wa = e - a;
+      wb = e - b;
+      f += 2.0 * ga * (sqrt(wa) - sqrt(wb)) -
+           (2.0 / 3.0) * s * (pow(wa, 1.5) - pow(wb, 1.5));
+    }
+    gal->eddington_df[m] = f / (sqrt(8.0) * pi * pi);
+    if (gal->eddington_df[m] < 0.) {
+      // Finite-difference noise at the inner grid edge, carrying no mass
+      if (e > 0.99 * gal->eddington_psi[0]) {
+        gal->eddington_df[m] = 0.;
+        nneg++;
+      } else {
+        fprintf(stderr,
+                "\n[Error] Component %d: the Eddington distribution function "
+                "is negative (f(E) < 0 at E/psi(0)=%.3lf): the density cut "
+                "is too sharp for an isotropic equilibrium.\n"
+                "[Error] To keep the Eddington velocities, smooth the cut: "
+                "raise sigma_cut%d (now %.2lf; e.g. 0.2).\n"
+                "[Error] To come back to the old Gaussian draw instead, set "
+                "eddington%d 0.\n",
+                component + 1, e / gal->eddington_psi[0], component + 1,
+                gal->comp_sigma_cut[component], component + 1);
+        exit(0);
+      }
+    }
+  }
+  if (nneg > 0)
+    printf("[ f(E)<0 at %d most-bound E: set to 0 ]", nneg);
+
+  // Maximum likelihood of E at each radius for the rejection sampling (10 per
+  // cent tolerance)
+  for (k = 0; k < nbin; k++) {
+    maxp = 0.;
+    for (m = 0;
+         m < nbin && (m + 1) * gal->eddington_de <= gal->eddington_psi[k];
+         m++) {
+      p = gal->eddington_df[m] *
+          sqrt(2.0 * (gal->eddington_psi[k] - (m + 1) * gal->eddington_de));
+      if (p > maxp)
+        maxp = p;
+    }
+    gal->eddington_maxp[k] = 1.1 * maxp;
+  }
+
+  free(rad);
+  free(nu);
+  free(dndp);
+  free(d2nd2p);
+  free(dm);
+  free(dmr);
+}
+
+// This function draws a speed at a given radius from the tabulated Eddington
+// distribution function, by rejection sampling of the energy
+double eddington_speed_func(galaxy *gal, double radius, int tid) {
+  int k, m;
+  double x, y, psi_r, maxp_r, e, p;
+
+  x = (log(radius) - gal->eddington_lrmin) / gal->eddington_dlr;
+  if (x < 0.)
+    x = 0.;
+  if (x > EDDINGTON_NBIN - 1)
+    x = EDDINGTON_NBIN - 1;
+  k = (int)x;
+  if (k > EDDINGTON_NBIN - 2)
+    k = EDDINGTON_NBIN - 2;
+  psi_r = interpol(k, k + 1, x, gal->eddington_psi[k], gal->eddington_psi[k + 1]);
+  maxp_r =
+      interpol(k, k + 1, x, gal->eddington_maxp[k], gal->eddington_maxp[k + 1]);
+  do {
+    e = gsl_rng_uniform(r[tid]) * psi_r;
+    y = e / gal->eddington_de - 1.0;
+    if (y < 0.) {
+      p = gal->eddington_df[0];
+    } else {
+      m = (int)y;
+      if (m > EDDINGTON_NBIN - 2)
+        m = EDDINGTON_NBIN - 2;
+      p = interpol(m, m + 1, y, gal->eddington_df[m], gal->eddington_df[m + 1]);
+    }
+    p *= sqrt(2.0 * (psi_r - e));
+  } while (gsl_rng_uniform(r[tid]) * maxp_r > p);
+
+  return sqrt(2.0 * (psi_r - e));
+}
+
 // This function checks that the azimuthal velocity dispersion verifies
 // the lower limit of the Toomre stability cirterion imposed by the user
 double v2a_r_toomre(galaxy *gal, double radius, double v2a_r, int component) {

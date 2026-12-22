@@ -319,6 +319,15 @@ int allocate_component_arrays(galaxy *gal) {
     fprintf(stderr, "[Error] Unable to allocate comp_epicycle array\n");
     return -1;
   }
+  if (!(gal->comp_eddington = calloc(AllVars.MaxCompNumber, sizeof(int)))) {
+    fprintf(stderr, "[Error] Unable to allocate comp_eddington array\n");
+    return -1;
+  }
+  if (!(gal->comp_eddington_gauss =
+            calloc(AllVars.MaxCompNumber, sizeof(int)))) {
+    fprintf(stderr, "[Error] Unable to allocate comp_eddington_gauss array\n");
+    return -1;
+  }
   if (!(gal->comp_flatx = calloc(AllVars.MaxCompNumber, sizeof(double)))) {
     fprintf(stderr, "[Error] Unable to allocate comp_flatx array\n");
     return -1;
@@ -3082,6 +3091,22 @@ int set_galaxy_velocity(galaxy *gal) {
         fflush(stdout);
         fill_jeans_3D_grid(gal, j);
       }
+      // Tabulate the Eddington distribution function of spherical
+      // collisionless components (eddington=0 restores the Gaussian draw)
+      if (gal->comp_eddington[j] == 1 &&
+          (gal->comp_jeans_dim[j] != 1 || gal->comp_type[j] == 0))
+        gal->comp_eddington[j] = 0;
+      if (gal->comp_eddington[j] == 1 &&
+          (gal->comp_flatx[j] != 1. || gal->comp_flaty[j] != 1. ||
+           gal->comp_flatz[j] != 1.)) {
+        printf("[ flattened: Gaussian draw ]");
+        gal->comp_eddington[j] = 0;
+      }
+      if (gal->comp_eddington[j] == 1) {
+        printf("[   Eddington DF tables   ]");
+        fflush(stdout);
+        fill_eddington_df(gal, j);
+      }
 
       // Reset velocities
       for (i = gal->comp_start_part[j];
@@ -3398,6 +3423,26 @@ int set_galaxy_velocity(galaxy *gal) {
               vel_y = (v_r * sin(gal->theta_cyl[i]) +
                        v_theta * cos(gal->theta_cyl[i]));
               vel_z = v_z;
+            } else if (gal->comp_eddington[j] == 1) {
+              // Isotropic velocity from the Eddington f(E) instead of the
+              // local Gaussian approximation (Kazantzidis et al. 2004)
+              double v = eddington_speed_func(gal, gal->r_sph[i], tid);
+              double cos_t = 2.0 * gsl_rng_uniform(r[tid]) - 1.0;
+              double phi_v = 2.0 * pi * gsl_rng_uniform(r[tid]);
+              v_r = v * cos_t;
+              v_theta = v * sqrt(1.0 - cos_t * cos_t) * cos(phi_v);
+              v_phi = v * sqrt(1.0 - cos_t * cos_t) * sin(phi_v);
+              // Spherical to cartesian coordinates
+              vel_x = sin(gal->phi_sph[i]) * cos(gal->theta_cyl[i]) * v_r -
+                      sin(gal->theta_cyl[i]) * v_theta +
+                      cos(gal->phi_sph[i]) * cos(gal->theta_cyl[i]) * v_phi;
+              vel_y = sin(gal->phi_sph[i]) * sin(gal->theta_cyl[i]) * v_r +
+                      cos(gal->theta_cyl[i]) * v_theta +
+                      cos(gal->phi_sph[i]) * sin(gal->theta_cyl[i]) * v_phi;
+              vel_z = cos(gal->phi_sph[i]) * v_r - sin(gal->phi_sph[i]) * v_phi;
+              // Add streaming velocity
+              vel_x += -va_theta * sin(gal->theta_cyl[i]);
+              vel_y += va_theta * cos(gal->theta_cyl[i]);
               // ------ Spherical coordinates ------
             } else {
               // Computing radial velocity dispersion
@@ -3500,6 +3545,11 @@ int set_galaxy_velocity(galaxy *gal) {
             gal->vel_y[i] += vel_y;
             gal->vel_z[i] += vel_z;
           }
+        }
+        if (gal->comp_eddington[j] == 1) {
+          free(gal->eddington_psi);
+          free(gal->eddington_df);
+          free(gal->eddington_maxp);
         }
         if (gal->comp_type[j] == 0) {
           // Christodoulou+1995
@@ -3795,6 +3845,8 @@ void trash_galaxy(galaxy *gal, int info) {
   free(gal->comp_part_mass_pot);
   free(gal->comp_jeans_mass_cut);
   free(gal->comp_epicycle);
+  free(gal->comp_eddington);
+  free(gal->comp_eddington_gauss);
   free(gal->comp_metal_gradient);
   free(gal->comp_excavate);
   free(gal->comp_sfr);
