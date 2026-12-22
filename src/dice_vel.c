@@ -575,6 +575,7 @@ void fill_eddington_df(galaxy *gal, int component) {
   int k, m, n, c, nbin, nneg;
   unsigned long int i;
   double e, a, b, wa, wb, ga, s, f, p, maxp, m_halo, m_other, outer;
+  double e_lo, e_hi;
   double cos_t, phi_dir, rr;
   double *rad, *nu, *dndp, *d2nd2p, *dm, *dmr;
 
@@ -626,24 +627,39 @@ void fill_eddington_df(galaxy *gal, int component) {
         dmr[n] += gal->mass[i] / gal->r_sph[i];
       }
     }
+    // Enclosed mass and outer sum of m/r of the other components, exact at
+    // every EDDINGTON_NSMOOTH-th radius and linear in between: removes the
+    // particle shot noise in psi(r), which would otherwise wiggle f(E) at high
+    // binding energies
+    for (k = 1; k < nbin; k++)
+      dm[k] += dm[k - 1];
+    for (k = nbin - 1; k >= 0; k--) {
+      m_other = dmr[k];
+      dmr[k] = outer;
+      outer += m_other;
+    }
+    for (k = 0; k < nbin - 1; k++) {
+      n = (k / EDDINGTON_NSMOOTH) * EDDINGTON_NSMOOTH;
+      c = n + EDDINGTON_NSMOOTH < nbin - 1 ? n + EDDINGTON_NSMOOTH : nbin - 1;
+      if (k == n)
+        continue;
+      dm[k] = interpol(n, c, k, dm[n], dm[c]);
+      dmr[k] = interpol(n, c, k, dmr[n], dmr[c]);
+    }
     m_halo = 4.0 / 3.0 * pi * nu[0] * pow(rad[0], 3.0);
-    m_other = dm[0];
     for (k = 0; k < nbin; k++) {
-      if (k > 0) {
+      if (k > 0)
         m_halo += 2.0 * pi *
                   (nu[k - 1] * rad[k - 1] * rad[k - 1] + nu[k] * rad[k] * rad[k]) *
                   (rad[k] - rad[k - 1]);
-        m_other += dm[k];
-      }
-      gal->eddington_psi[k] = G * (m_halo + m_other) / rad[k];
+      gal->eddington_psi[k] = G * (m_halo + dm[k]) / rad[k];
     }
-    outer *= G;
+    outer = 0.;
     for (k = nbin - 1; k >= 0; k--) {
-      gal->eddington_psi[k] += outer;
+      gal->eddington_psi[k] += outer + G * dmr[k];
       if (k > 0)
         outer += G * (2.0 * pi * (nu[k - 1] * rad[k - 1] + nu[k] * rad[k]) *
-                          (rad[k] - rad[k - 1]) +
-                      dmr[k]);
+                      (rad[k] - rad[k - 1]));
     }
   } else {
     // Potential grids averaged over 16 x 32 directions
@@ -706,6 +722,46 @@ void fill_eddington_df(galaxy *gal, int component) {
   }
   if (nneg > 0)
     printf("[ f(E)<0 at %d most-bound E: set to 0 ]", nneg);
+
+  // Antonov: stability is only guaranteed if f increases monotonically with
+  // the binding energy; an inflection can drive an l=1 dipole instability
+  // (Dattathri et al. 2025; Weinberg 2023 for truncated halos)
+  e_lo = 0.;
+  e_hi = 0.;
+  for (m = 0; m < nbin - 1 &&
+              (m + 2) * gal->eddington_de < 0.99 * gal->eddington_psi[0];
+       m++) {
+    if (gal->eddington_df[m + 1] < gal->eddington_df[m]) {
+      if (e_lo == 0.)
+        e_lo = (m + 1) * gal->eddington_de;
+      e_hi = (m + 2) * gal->eddington_de;
+    }
+  }
+  if (e_hi > 0.) {
+    printf("\n/////\t[Warning] Component %d: there might be an inflection in "
+           "your f(E) (it drops with binding energy for E/psi(0) in "
+           "[%.3lf, %.3lf]).\n",
+           component + 1, e_lo / gal->eddington_psi[0],
+           e_hi / gal->eddington_psi[0]);
+    printf("/////\t[Warning] It is physical, but not guaranteed stable: your "
+           "cusp may start sloshing around like a beach ball in a pool (l=1 "
+           "dipole mode, Dattathri et al. 2025).\n");
+    printf("/////\t[Warning] If your halo misbehaves, remember this warning. To "
+           "solve it, smooth the cut (raise sigma_cut%d, now %.2lf) or make "
+           "the profile's inner transition less abrupt (e.g. lower "
+           "alpha_struct%d for model 21).\n/////\t\t",
+           component + 1, gal->comp_sigma_cut[component], component + 1);
+    for (c = 0; c < AllVars.MaxCompNumber; c++) {
+      if (c != component && gal->comp_npart_pot[c] > 0) {
+        printf("[Warning] Part of your potential comes from other components "
+               "(disc, gas...): a cusp under a baryon-dominated centre does "
+               "this naturally, and Antonov's criterion only strictly covers a "
+               "self-gravitating halo, so it may well be harmless. Still, keep "
+               "an eye on the centre.\n/////\t\t");
+        break;
+      }
+    }
+  }
 
   // Maximum likelihood of E at each radius for the rejection sampling (10 per
   // cent tolerance)

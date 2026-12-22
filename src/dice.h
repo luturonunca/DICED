@@ -68,6 +68,7 @@
 #define MAX_STREAM          64
 #define GSL_WORKSPACE_SIZE  100000
 #define EDDINGTON_NBIN      10000
+#define EDDINGTON_NSMOOTH   50
 #define NSTORAGE            8
 
 
