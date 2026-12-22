@@ -738,22 +738,22 @@ void fill_eddington_df(galaxy *gal, int component) {
     }
   }
   if (e_hi > 0.) {
-    printf("\n/////\t[Warning] Component %d: there might be an inflection in "
+    printf("\n/////\t[Warning, beachball in the pool!] Component %d: there might be an inflection in "
            "your f(E) (it drops with binding energy for E/psi(0) in "
            "[%.3lf, %.3lf]).\n",
            component + 1, e_lo / gal->eddington_psi[0],
            e_hi / gal->eddington_psi[0]);
-    printf("/////\t[Warning] It is physical, but not guaranteed stable: your "
+    printf("/////\t[Warning, beachball in the pool!] It is physical, but not guaranteed stable: your "
            "cusp may start sloshing around like a beach ball in a pool (l=1 "
            "dipole mode, Dattathri et al. 2025).\n");
-    printf("/////\t[Warning] If your halo misbehaves, remember this warning. To "
+    printf("/////\t[Warning, beachball in the pool!] If your halo misbehaves, remember this warning. To "
            "solve it, smooth the cut (raise sigma_cut%d, now %.2lf) or make "
            "the profile's inner transition less abrupt (e.g. lower "
            "alpha_struct%d for model 21).\n/////\t\t",
            component + 1, gal->comp_sigma_cut[component], component + 1);
     for (c = 0; c < AllVars.MaxCompNumber; c++) {
       if (c != component && gal->comp_npart_pot[c] > 0) {
-        printf("[Warning] Part of your potential comes from other components "
+        printf("[Warning, beachball in the pool!] Part of your potential comes from other components "
                "(disc, gas...): a cusp under a baryon-dominated centre does "
                "this naturally, and Antonov's criterion only strictly covers a "
                "self-gravitating halo, so it may well be harmless. Still, keep "
