@@ -227,6 +227,11 @@ int allocate_component_arrays(galaxy *gal) {
     fprintf(stderr, "[Error] Unable to allocate comp_beta_struct array\n");
     return -1;
   }
+  if (!(gal->comp_gamma_struct =
+            calloc(AllVars.MaxCompNumber, sizeof(double)))) {
+    fprintf(stderr, "[Error] Unable to allocate comp_gamma_struct array\n");
+    return -1;
+  }
   if (!(gal->comp_scale_dens = calloc(AllVars.MaxCompNumber, sizeof(double)))) {
     fprintf(stderr, "[Error] Unable to allocate comp_scale_nfw array\n");
     return -1;
@@ -3826,6 +3831,7 @@ void trash_galaxy(galaxy *gal, int info) {
   free(gal->comp_min_age);
   free(gal->comp_alpha_struct);
   free(gal->comp_beta_struct);
+  free(gal->comp_gamma_struct);
   free(gal->comp_scale_dens);
   free(gal->comp_radius_nfw);
   free(gal->comp_Q_lim);

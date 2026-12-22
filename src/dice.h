@@ -206,6 +206,7 @@ typedef struct {
         double              *comp_min_age;
         double              *comp_alpha_struct;
         double              *comp_beta_struct;
+        double              *comp_gamma_struct;
         double              *comp_scale_dens;
         double              *comp_radius_nfw;
         double              *comp_Q_lim;

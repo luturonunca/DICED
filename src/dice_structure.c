@@ -357,6 +357,15 @@ double density_functions_pool(galaxy *gal, double radius, double theta,
     density = gal->comp_scale_dens[component] *
               (pow(1.0 + m * m, -3.0 * alpha / 2.0));
     break;
+  case 21:
+    // Zhao (alpha-beta-gamma) profile
+    if (strcmp(gal->comp_profile_name[component], "") == 0)
+      strcpy(gal->comp_profile_name[component], "          Zhao           ");
+    density = gal->comp_scale_dens[component] * 1.0 /
+              (pow(m, gal->comp_gamma_struct[component]) *
+               pow(1.0 + pow(m, alpha),
+                   (beta - gal->comp_gamma_struct[component]) / alpha));
+    break;
   default:
     fprintf(stderr, "[Error] model%d=%d is not a valid value\n", component + 1,
             model);
