@@ -1,0 +1,42 @@
+###################
+# Global parameters
+###################
+# Virial velocity [km/s]: unused, m200 overrides it
+v200                            0
+# Virial mass of the galaxy [1e10 Msol]
+m200                            10.0
+# Refinement level of the potential grid
+level_coarse                    7
+# Sizes of the nested potential grids [kpc]
+boxsize1                        400.0
+boxsize2                        100.0
+boxsize3                        20.0
+# Seed for the random number generator
+seed                            1246
+
+#######################
+# Component 1: dark matter halo with a cusp
+#######################
+mass_frac1                      1.0
+npart1                          100000
+npart_pot1                      100000
+# 21 = Zhao (alpha,beta,gamma): (1,3,1) = NFW cusp, (1,3,0) = core
+model1                          21
+alpha_struct1                   1.0
+beta_struct1                    3.0
+gamma_struct1                   1.0
+# Halo concentration: sets the scale length to R200/c
+scale_length1                   10.0
+concentration1                  10.0
+# M200 is the mass of this profile inside R200
+radius_nfw1                     -1.0
+# Density cut [kpc] and its smoothness: f(E) needs a smooth cut
+cut1                            200.0
+sigma_cut1                      0.2
+# Dark matter (GADGET type 1), no rotation
+type1                           1
+stream_fraction1                0.0
+jeans_dim1                      1
+# Velocities from the distribution function (1, default)
+# or from the old local Gaussian (0)
+eddington1                      1

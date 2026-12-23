@@ -2,6 +2,14 @@
 [2]: https://bitbucket.org/rteyssie/ramses
 [3]: https://bitbucket.org/rteyssie/ramses/src/fc657574bb4a06b3647d178a88cfe7943b02a4fd/trunk/ramses/patch/init/dice/?at=master
 
+# DICED: DICE with dark matter in equilibrium
+
+DICED is a fork of DICE (Valentin Perret, GPL v2 or later). On the `eddington` branch, spherical dark matter and stellar components get their velocities from the distribution function f(E), so that cusps and cores keep their initial density profile.
+
+How to use it: [docs/dark_matter_halos.md](docs/dark_matter_halos.md).
+
+The original README follows.
+
 ## This is the [DICE](https://bitbucket.org/vperret/dice) bitbucket repository.
 
 DICE is an open source code modelling initial conditions of idealised galaxies to study their secular evolution, or to study more complex interactions such as mergers or compact groups using N-Body/hydro codes.
