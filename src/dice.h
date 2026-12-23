@@ -230,6 +230,8 @@ typedef struct {
         int                 *comp_epicycle;
         int                 *comp_eddington;
         int                 *comp_eddington_gauss;
+        double              *comp_eddington_beta;
+        double              *comp_eddington_ra;
         int                 *comp_metal_gradient;
         int                 *comp_excavate;
         double              *comp_sfr;
@@ -694,7 +696,7 @@ void fill_jeans_3D_grid (galaxy *, int);
 double get_jeans_3D_cic(galaxy *, double, double, double **);
 double jeans_3D_h_func(galaxy *, double, double, int);
 void fill_eddington_df(galaxy *, int);
-double eddington_speed_func(galaxy *, double, int);
+double eddington_speed_func(galaxy *, double, int, int);
 double sigma2_theta_epicycle_func(galaxy *, double, double);
 double v2a_r_toomre(galaxy *, double, double, int);
 double toomre(galaxy *, double, double, int);

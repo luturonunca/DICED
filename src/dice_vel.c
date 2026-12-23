@@ -567,29 +567,189 @@ static void eddington_gradient(double *f, double *x, double *df, int n) {
   }
 }
 
+// This function tabulates f1(Q) of a Cuddeford (1991) model of a spherical
+// component, f(E, L) = L^(-2 beta0) f1(Q) with Q = E - L^2 / (2 ra^2) (ra = 0:
+// no anisotropy radius, constant beta0), on Q = (m + 1) * eddington_de in the
+// potential eddington_psi. With rho~ = (1 + r^2 / ra^2) r^(2 beta0) rho and
+// p = 3/2 - beta0, f1 = D^p rho~ / (A Gamma(p)), A = 2^(3/2 - beta0) pi^(3/2)
+// Gamma(1 - beta0) / Gamma(3/2 - beta0): n = ceil(p) derivatives of rho~ with
+// respect to psi, then an Abel-type integral with kernel (Q - psi)^(mu - 1),
+// mu = n - p. beta0 = 0, ra = 0 is Eddington's formula (Binney & Tremaine
+// 2008, eq. 4.46b). f1 < 0 at the most-bound 1 per cent is set to 0 (counted
+// in the return value); e_neg is the first Q with f1 < 0 elsewhere (0 if
+// none), [e_lo, e_hi] the range where f1 drops with binding energy (0 if none).
+static int eddington_table(galaxy *gal, double *rad, double *nu, double beta0,
+                           double ra, double *df, double *e_neg, double *e_lo,
+                           double *e_hi) {
+  int k, m, n, nbin, nneg;
+  double e, a, b, wa, wb, ga, s, f, mu, norm, w;
+  double *d, *dd;
+
+  nbin = EDDINGTON_NBIN;
+  d = calloc(nbin, sizeof(double));
+  dd = calloc(nbin, sizeof(double));
+  if (!d || !dd) {
+    fprintf(stderr, "[Error] Unable to allocate Eddington arrays\n");
+    exit(0);
+  }
+
+  n = (int)ceil(1.5 - beta0 - 1e-12);
+  mu = n - (1.5 - beta0);
+  for (k = 0; k < nbin; k++) {
+    w = 1.0;
+    if (ra > 0.)
+      w += rad[k] * rad[k] / (ra * ra);
+    d[k] = w * pow(rad[k], 2.0 * beta0) * nu[k];
+  }
+  for (m = 0; m < n; m++) {
+    eddington_gradient(d, gal->eddington_psi, dd, nbin);
+    for (k = 0; k < nbin; k++)
+      d[k] = dd[k];
+  }
+  norm = pow(2.0, 1.5 - beta0) * pow(pi, 1.5) * tgamma(1.0 - beta0);
+  if (mu > 0.)
+    norm *= tgamma(mu);
+
+  nneg = 0;
+  *e_neg = 0.;
+  for (m = 0; m < nbin; m++) {
+    e = (m + 1) * gal->eddington_de;
+    if (beta0 == 0. && ra == 0.) {
+      // f(E) = 1/(sqrt(8) pi^2) int_0^E d2nu/dpsi2 dpsi / sqrt(E - psi),
+      // with d2nu/dpsi2 linear between grid points: the integral is exact on
+      // each segment, and constant below the outermost psi (as numpy.interp)
+      b = min(e, gal->eddington_psi[nbin - 1]);
+      f = 2.0 * d[nbin - 1] * (sqrt(e) - sqrt(e - b));
+      for (k = nbin - 1; k > 0 && gal->eddington_psi[k] < e; k--) {
+        a = gal->eddington_psi[k];
+        b = min(gal->eddington_psi[k - 1], e);
+        s = (d[k - 1] - d[k]) /
+            (gal->eddington_psi[k - 1] - gal->eddington_psi[k]);
+        ga = d[k] + s * (e - a);
+        wa = e - a;
+        wb = e - b;
+        f += 2.0 * ga * (sqrt(wa) - sqrt(wb)) -
+             (2.0 / 3.0) * s * (pow(wa, 1.5) - pow(wb, 1.5));
+      }
+      f = f / (sqrt(8.0) * pi * pi);
+    } else if (mu == 0.) {
+      // Integer p: f1 is the n-th derivative itself, at psi = Q
+      if (e <= gal->eddington_psi[nbin - 1]) {
+        f = d[nbin - 1];
+      } else if (e >= gal->eddington_psi[0]) {
+        f = d[0];
+      } else {
+        for (k = nbin - 1; gal->eddington_psi[k - 1] < e; k--)
+          ;
+        f = d[k] + (d[k - 1] - d[k]) * (e - gal->eddington_psi[k]) /
+                       (gal->eddington_psi[k - 1] - gal->eddington_psi[k]);
+      }
+      f = f / norm;
+    } else {
+      // Same segment-exact integral as above, with kernel (Q - psi)^(mu - 1)
+      b = min(e, gal->eddington_psi[nbin - 1]);
+      f = d[nbin - 1] * (pow(e, mu) - pow(e - b, mu)) / mu;
+      for (k = nbin - 1; k > 0 && gal->eddington_psi[k] < e; k--) {
+        a = gal->eddington_psi[k];
+        b = min(gal->eddington_psi[k - 1], e);
+        s = (d[k - 1] - d[k]) /
+            (gal->eddington_psi[k - 1] - gal->eddington_psi[k]);
+        ga = d[k] + s * (e - a);
+        wa = e - a;
+        wb = e - b;
+        f += ga * (pow(wa, mu) - pow(wb, mu)) / mu -
+             s * (pow(wa, mu + 1.0) - pow(wb, mu + 1.0)) / (mu + 1.0);
+      }
+      f = f / norm;
+    }
+    df[m] = f;
+    if (df[m] < 0.) {
+      // Finite-difference noise at the inner grid edge, carrying no mass
+      if (e > 0.99 * gal->eddington_psi[0]) {
+        df[m] = 0.;
+        nneg++;
+      } else if (*e_neg == 0.) {
+        *e_neg = e;
+      }
+    }
+  }
+
+  // Antonov: stability is only guaranteed if f increases monotonically with
+  // the binding energy; an inflection can drive an l=1 dipole instability
+  // (Dattathri et al. 2025; Weinberg 2023 for truncated halos)
+  *e_lo = 0.;
+  *e_hi = 0.;
+  for (m = 0; m < nbin - 1 &&
+              (m + 2) * gal->eddington_de < 0.99 * gal->eddington_psi[0];
+       m++) {
+    if (df[m + 1] < df[m]) {
+      if (*e_lo == 0.)
+        *e_lo = (m + 1) * gal->eddington_de;
+      *e_hi = (m + 2) * gal->eddington_de;
+    }
+  }
+
+  free(d);
+  free(dd);
+  return nneg;
+}
+
+// This function tries more tangential centres (beta0 < the requested one, down
+// to -1) and returns in b_pos the first that gives a positive f1 and in b_mono
+// the first that also grows monotonically with binding energy (1 if none):
+// a core under a dominant baryonic centre has no isotropic equilibrium, but
+// can have a tangential one (Ciotti 1996; An & Evans 2006: gamma >= 2 beta0)
+static void eddington_suggest_beta(galaxy *gal, double *rad, double *nu,
+                                   double beta0, double ra, double *b_pos,
+                                   double *b_mono) {
+  int i;
+  const double trial[7] = {-0.1, -0.2, -0.3, -0.4, -0.5, -0.75, -1.0};
+  double e_neg, e_lo, e_hi;
+  double *df;
+
+  df = calloc(EDDINGTON_NBIN, sizeof(double));
+  if (!df) {
+    fprintf(stderr, "[Error] Unable to allocate Eddington arrays\n");
+    exit(0);
+  }
+  *b_pos = 1.;
+  *b_mono = 1.;
+  for (i = 0; i < 7; i++) {
+    if (trial[i] >= beta0)
+      continue;
+    eddington_table(gal, rad, nu, trial[i], ra, df, &e_neg, &e_lo, &e_hi);
+    if (e_neg == 0. && *b_pos == 1.)
+      *b_pos = trial[i];
+    if (e_neg == 0. && e_hi == 0.) {
+      *b_mono = trial[i];
+      break;
+    }
+  }
+  free(df);
+}
+
 // This function tabulates the isotropic distribution function f(E) of a
 // spherical component by Eddington inversion (Binney & Tremaine 2008, eq.
-// 4.46b) in the spherical potential psi(r) of the whole galaxy. Ported from
-// clumpIC (nbopy, Errani & Penarrubia 2020).
+// 4.46b) in the spherical potential psi(r) of the whole galaxy, or f1(Q) of
+// an anisotropic Cuddeford model if eddington_beta or eddington_ra are set.
+// Ported from clumpIC (nbopy, Errani & Penarrubia 2020).
 void fill_eddington_df(galaxy *gal, int component) {
-  int k, m, n, c, nbin, nneg;
+  int k, m, n, c, nbin, nneg, others;
   unsigned long int i;
-  double e, a, b, wa, wb, ga, s, f, p, maxp, m_halo, m_other, outer;
-  double e_lo, e_hi;
+  double p, w, maxp, m_halo, m_other, outer;
+  double e_neg, e_lo, e_hi, beta0, ra, psi0, b_pos, b_mono;
   double cos_t, phi_dir, rr;
-  double *rad, *nu, *dndp, *d2nd2p, *dm, *dmr;
+  double *rad, *nu, *dm, *dmr;
 
   nbin = EDDINGTON_NBIN;
   rad = calloc(nbin, sizeof(double));
   nu = calloc(nbin, sizeof(double));
-  dndp = calloc(nbin, sizeof(double));
-  d2nd2p = calloc(nbin, sizeof(double));
   dm = calloc(nbin, sizeof(double));
   dmr = calloc(nbin, sizeof(double));
   gal->eddington_psi = calloc(nbin, sizeof(double));
   gal->eddington_df = calloc(nbin, sizeof(double));
   gal->eddington_maxp = calloc(nbin, sizeof(double));
-  if (!rad || !nu || !dndp || !d2nd2p || !dm || !dmr || !gal->eddington_psi ||
+  if (!rad || !nu || !dm || !dmr || !gal->eddington_psi ||
       !gal->eddington_df || !gal->eddington_maxp) {
     fprintf(stderr, "[Error] Unable to allocate Eddington arrays\n");
     exit(0);
@@ -680,73 +840,97 @@ void fill_eddington_df(galaxy *gal, int component) {
     }
   }
 
-  eddington_gradient(nu, gal->eddington_psi, dndp, nbin);
-  eddington_gradient(dndp, gal->eddington_psi, d2nd2p, nbin);
+  beta0 = gal->comp_eddington_beta[component];
+  ra = gal->comp_eddington_ra[component];
+  if (beta0 >= 1.0) {
+    fprintf(stderr,
+            "\n[Error] Component %d: eddington_beta%d must be < 1 (now %.2lf).\n",
+            component + 1, component + 1, beta0);
+    exit(0);
+  }
+  if (beta0 != 0. || ra > 0.)
+    printf("[ anisotropic: beta0=%.2lf ra=%.1lf ]", beta0, ra);
+  others = 0;
+  for (c = 0; c < AllVars.MaxCompNumber; c++)
+    if (c != component && gal->comp_npart_pot[c] > 0)
+      others = 1;
 
-  // f(E) = 1/(sqrt(8) pi^2) int_0^E d2nu/dpsi2 dpsi / sqrt(E - psi), with
-  // d2nu/dpsi2 linear between grid points: the integral is exact on each
-  // segment, and constant below the outermost psi (as numpy.interp)
-  gal->eddington_de = gal->eddington_psi[0] / nbin;
-  nneg = 0;
-  for (m = 0; m < nbin; m++) {
-    e = (m + 1) * gal->eddington_de;
-    b = min(e, gal->eddington_psi[nbin - 1]);
-    f = 2.0 * d2nd2p[nbin - 1] * (sqrt(e) - sqrt(e - b));
-    for (k = nbin - 1; k > 0 && gal->eddington_psi[k] < e; k--) {
-      a = gal->eddington_psi[k];
-      b = min(gal->eddington_psi[k - 1], e);
-      s = (d2nd2p[k - 1] - d2nd2p[k]) /
-          (gal->eddington_psi[k - 1] - gal->eddington_psi[k]);
-      ga = d2nd2p[k] + s * (e - a);
-      wa = e - a;
-      wb = e - b;
-      f += 2.0 * ga * (sqrt(wa) - sqrt(wb)) -
-           (2.0 / 3.0) * s * (pow(wa, 1.5) - pow(wb, 1.5));
-    }
-    gal->eddington_df[m] = f / (sqrt(8.0) * pi * pi);
-    if (gal->eddington_df[m] < 0.) {
-      // Finite-difference noise at the inner grid edge, carrying no mass
-      if (e > 0.99 * gal->eddington_psi[0]) {
-        gal->eddington_df[m] = 0.;
-        nneg++;
+  psi0 = gal->eddington_psi[0];
+  gal->eddington_de = psi0 / nbin;
+  nneg = eddington_table(gal, rad, nu, beta0, ra, gal->eddington_df, &e_neg,
+                         &e_lo, &e_hi);
+  if (e_neg > 0.) {
+    fprintf(stderr,
+            "\n[Error] Component %d: the distribution function is negative "
+            "(f < 0 at E/psi(0)=%.3lf): no equilibrium with these "
+            "velocities.\n",
+            component + 1, e_neg / psi0);
+    if (e_neg > 0.5 * psi0) {
+      if (others)
+        fprintf(stderr,
+                "[Error] It fails in the centre: the other components (disc, "
+                "gas...) dominate the potential where this component is "
+                "cored or shallow, and isotropic or radial orbits cannot hold "
+                "it there (Ciotti 1996; An & Evans 2006).\n");
+      else
+        fprintf(stderr,
+                "[Error] It fails in the centre: the inner density slope is "
+                "too shallow for this anisotropy (An & Evans 2006: gamma >= 2 "
+                "beta0).\n");
+      eddington_suggest_beta(gal, rad, nu, beta0, ra, &b_pos, &b_mono);
+      if (b_pos < 1.) {
+        fprintf(stderr,
+                "[Error] Tangential orbits in the centre allow it: "
+                "eddington_beta%d %.2lf gives a positive f",
+                component + 1, b_pos);
+        if (b_mono == b_pos)
+          fprintf(stderr,
+                  " that also grows monotonically with binding energy.\n");
+        else if (b_mono < 1.)
+          fprintf(stderr, ", monotonic in binding energy from "
+                          "eddington_beta%d %.2lf.\n",
+                  component + 1, b_mono);
+        else
+          fprintf(stderr, ", but none down to -1 is monotonic in binding "
+                          "energy (expect the beachball warning).\n");
+        fprintf(stderr,
+                "[Error] Set it (more circular orbits in the centre; beta = "
+                "beta0 at all radii unless eddington_ra%d is set), or make "
+                "the inner slope of component %d steeper.\n",
+                component + 1, component + 1);
       } else {
         fprintf(stderr,
-                "\n[Error] Component %d: the Eddington distribution function "
-                "is negative (f(E) < 0 at E/psi(0)=%.3lf): the density cut "
-                "is too sharp for an isotropic equilibrium.\n"
-                "[Error] To keep the Eddington velocities, smooth the cut: "
-                "raise sigma_cut%d (now %.2lf; e.g. 0.2).\n"
-                "[Error] To come back to the old Gaussian draw instead, set "
-                "eddington%d 0.\n",
-                component + 1, e / gal->eddington_psi[0], component + 1,
-                gal->comp_sigma_cut[component], component + 1);
-        exit(0);
+                "[Error] No eddington_beta%d down to -1 helps: make the inner "
+                "slope of component %d steeper.\n",
+                component + 1, component + 1);
       }
+    } else {
+      fprintf(stderr,
+              "[Error] It fails at low binding energy, near the cut: the cut "
+              "is too sharp for these velocities. Smooth it: raise "
+              "sigma_cut%d (now %.2lf; e.g. 0.2).\n",
+              component + 1, gal->comp_sigma_cut[component]);
+      if (ra > 0.)
+        fprintf(stderr,
+                "[Error] Radial orbits at the cut need a smooth truncation: "
+                "raise eddington_ra%d (now %.1lf) or set it to 0 (constant "
+                "anisotropy).\n",
+                component + 1, ra);
     }
+    fprintf(stderr,
+            "[Error] To come back to the old Gaussian draw instead, set "
+            "eddington%d 0.\n",
+            component + 1);
+    exit(0);
   }
   if (nneg > 0)
     printf("[ f(E)<0 at %d most-bound E: set to 0 ]", nneg);
 
-  // Antonov: stability is only guaranteed if f increases monotonically with
-  // the binding energy; an inflection can drive an l=1 dipole instability
-  // (Dattathri et al. 2025; Weinberg 2023 for truncated halos)
-  e_lo = 0.;
-  e_hi = 0.;
-  for (m = 0; m < nbin - 1 &&
-              (m + 2) * gal->eddington_de < 0.99 * gal->eddington_psi[0];
-       m++) {
-    if (gal->eddington_df[m + 1] < gal->eddington_df[m]) {
-      if (e_lo == 0.)
-        e_lo = (m + 1) * gal->eddington_de;
-      e_hi = (m + 2) * gal->eddington_de;
-    }
-  }
   if (e_hi > 0.) {
     printf("\n/////\t[Warning, beachball in the pool!] Component %d: there might be an inflection in "
            "your f(E) (it drops with binding energy for E/psi(0) in "
            "[%.3lf, %.3lf]).\n",
-           component + 1, e_lo / gal->eddington_psi[0],
-           e_hi / gal->eddington_psi[0]);
+           component + 1, e_lo / psi0, e_hi / psi0);
     printf("/////\t[Warning, beachball in the pool!] It is physical, but not guaranteed stable: your "
            "cusp may start sloshing around like a beach ball in a pool (l=1 "
            "dipole mode, Dattathri et al. 2025).\n");
@@ -755,27 +939,35 @@ void fill_eddington_df(galaxy *gal, int component) {
            "the profile's inner transition less abrupt (e.g. lower "
            "alpha_struct%d for model 21).\n/////\t\t",
            component + 1, gal->comp_sigma_cut[component], component + 1);
-    for (c = 0; c < AllVars.MaxCompNumber; c++) {
-      if (c != component && gal->comp_npart_pot[c] > 0) {
-        printf("[Warning, beachball in the pool!] Part of your potential comes from other components "
-               "(disc, gas...): a cusp under a baryon-dominated centre does "
-               "this naturally, and Antonov's criterion only strictly covers a "
-               "self-gravitating halo, so it may well be harmless. Still, keep "
-               "an eye on the centre.\n/////\t\t");
-        break;
-      }
+    if (others)
+      printf("[Warning, beachball in the pool!] Part of your potential comes from other components "
+             "(disc, gas...): a cusp under a baryon-dominated centre does "
+             "this naturally, and Antonov's criterion only strictly covers a "
+             "self-gravitating halo, so it may well be harmless. Still, keep "
+             "an eye on the centre.\n/////\t\t");
+    if (e_hi > 0.5 * psi0) {
+      eddington_suggest_beta(gal, rad, nu, beta0, ra, &b_pos, &b_mono);
+      if (b_mono < 1.)
+        printf("[Warning, beachball in the pool!] Tangential orbits in the "
+               "centre remove it: eddington_beta%d %.2lf gives a monotonic f "
+               "(more circular orbits in the centre).\n/////\t\t",
+               component + 1, b_mono);
+      else
+        printf("[Warning, beachball in the pool!] Tangential orbits do not "
+               "remove it (none down to eddington_beta%d -1).\n/////\t\t",
+               component + 1);
     }
   }
 
   // Maximum likelihood of E at each radius for the rejection sampling (10 per
-  // cent tolerance)
+  // cent tolerance): p(E) = f1(E) (2 (psi - E))^(1/2 - beta0)
   for (k = 0; k < nbin; k++) {
     maxp = 0.;
     for (m = 0;
          m < nbin && (m + 1) * gal->eddington_de <= gal->eddington_psi[k];
          m++) {
-      p = gal->eddington_df[m] *
-          sqrt(2.0 * (gal->eddington_psi[k] - (m + 1) * gal->eddington_de));
+      w = 2.0 * (gal->eddington_psi[k] - (m + 1) * gal->eddington_de);
+      p = gal->eddington_df[m] * (beta0 == 0. ? sqrt(w) : pow(w, 0.5 - beta0));
       if (p > maxp)
         maxp = p;
     }
@@ -784,15 +976,16 @@ void fill_eddington_df(galaxy *gal, int component) {
 
   free(rad);
   free(nu);
-  free(dndp);
-  free(d2nd2p);
   free(dm);
   free(dmr);
 }
 
 // This function draws a speed at a given radius from the tabulated Eddington
-// distribution function, by rejection sampling of the energy
-double eddington_speed_func(galaxy *gal, double radius, int tid) {
+// distribution function, by rejection sampling of the energy. For a Cuddeford
+// model it is u = sqrt(v_r^2 + v_t^2 (1 + r^2 / ra^2)), with p(u) ~
+// u^(2 - 2 beta0) f1(psi - u^2 / 2)
+double eddington_speed_func(galaxy *gal, double radius, int component,
+                            int tid) {
   int k, m;
   double x, y, psi_r, maxp_r, e, p;
 
@@ -818,7 +1011,10 @@ double eddington_speed_func(galaxy *gal, double radius, int tid) {
         m = EDDINGTON_NBIN - 2;
       p = interpol(m, m + 1, y, gal->eddington_df[m], gal->eddington_df[m + 1]);
     }
-    p *= sqrt(2.0 * (psi_r - e));
+    if (gal->comp_eddington_beta[component] == 0.)
+      p *= sqrt(2.0 * (psi_r - e));
+    else
+      p *= pow(2.0 * (psi_r - e), 0.5 - gal->comp_eddington_beta[component]);
   } while (gsl_rng_uniform(r[tid]) * maxp_r > p);
 
   return sqrt(2.0 * (psi_r - e));

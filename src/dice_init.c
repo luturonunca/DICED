@@ -333,6 +333,16 @@ int allocate_component_arrays(galaxy *gal) {
     fprintf(stderr, "[Error] Unable to allocate comp_eddington_gauss array\n");
     return -1;
   }
+  if (!(gal->comp_eddington_beta =
+            calloc(AllVars.MaxCompNumber, sizeof(double)))) {
+    fprintf(stderr, "[Error] Unable to allocate comp_eddington_beta array\n");
+    return -1;
+  }
+  if (!(gal->comp_eddington_ra =
+            calloc(AllVars.MaxCompNumber, sizeof(double)))) {
+    fprintf(stderr, "[Error] Unable to allocate comp_eddington_ra array\n");
+    return -1;
+  }
   if (!(gal->comp_flatx = calloc(AllVars.MaxCompNumber, sizeof(double)))) {
     fprintf(stderr, "[Error] Unable to allocate comp_flatx array\n");
     return -1;
@@ -3430,20 +3440,37 @@ int set_galaxy_velocity(galaxy *gal) {
               vel_z = v_z;
             } else if (gal->comp_eddington[j] == 1) {
               // Isotropic velocity from the Eddington f(E) instead of the
-              // local Gaussian approximation (Kazantzidis et al. 2004)
-              double v = eddington_speed_func(gal, gal->r_sph[i], tid);
-              double cos_t = 2.0 * gsl_rng_uniform(r[tid]) - 1.0;
+              // local Gaussian approximation (Kazantzidis et al. 2004). For a
+              // Cuddeford model, the angle to the radial direction follows
+              // p(cos_t) ~ (1 - cos_t^2)^(-beta0), and the tangential part is
+              // shrunk by sqrt(1 + r^2 / ra^2)
+              double v = eddington_speed_func(gal, gal->r_sph[i], j, tid);
+              double cos_t, ta = 1.0;
+              double b0 = gal->comp_eddington_beta[j];
+              if (b0 == 0.)
+                cos_t = 2.0 * gsl_rng_uniform(r[tid]) - 1.0;
+              else
+                cos_t = 2.0 * gsl_ran_beta(r[tid], 1.0 - b0, 1.0 - b0) - 1.0;
+              if (gal->comp_eddington_ra[j] > 0.)
+                ta = sqrt(1.0 + gal->r_sph[i] * gal->r_sph[i] /
+                                    (gal->comp_eddington_ra[j] *
+                                     gal->comp_eddington_ra[j]));
               double phi_v = 2.0 * pi * gsl_rng_uniform(r[tid]);
               v_r = v * cos_t;
-              v_theta = v * sqrt(1.0 - cos_t * cos_t) * cos(phi_v);
-              v_phi = v * sqrt(1.0 - cos_t * cos_t) * sin(phi_v);
+              v_theta = v * sqrt(1.0 - cos_t * cos_t) * cos(phi_v) / ta;
+              v_phi = v * sqrt(1.0 - cos_t * cos_t) * sin(phi_v) / ta;
+              // theta_cyl is atan2(y, x) + pi (dice_structure.c), so with it
+              // v_r would not point along the position vector: harmless for
+              // isotropic velocities, but anisotropic ones need the true
+              // azimuth
+              double th = gal->theta_cyl[i];
+              if (b0 != 0. || gal->comp_eddington_ra[j] > 0.)
+                th -= pi;
               // Spherical to cartesian coordinates
-              vel_x = sin(gal->phi_sph[i]) * cos(gal->theta_cyl[i]) * v_r -
-                      sin(gal->theta_cyl[i]) * v_theta +
-                      cos(gal->phi_sph[i]) * cos(gal->theta_cyl[i]) * v_phi;
-              vel_y = sin(gal->phi_sph[i]) * sin(gal->theta_cyl[i]) * v_r +
-                      cos(gal->theta_cyl[i]) * v_theta +
-                      cos(gal->phi_sph[i]) * sin(gal->theta_cyl[i]) * v_phi;
+              vel_x = sin(gal->phi_sph[i]) * cos(th) * v_r - sin(th) * v_theta +
+                      cos(gal->phi_sph[i]) * cos(th) * v_phi;
+              vel_y = sin(gal->phi_sph[i]) * sin(th) * v_r + cos(th) * v_theta +
+                      cos(gal->phi_sph[i]) * sin(th) * v_phi;
               vel_z = cos(gal->phi_sph[i]) * v_r - sin(gal->phi_sph[i]) * v_phi;
               // Add streaming velocity
               vel_x += -va_theta * sin(gal->theta_cyl[i]);
@@ -3853,6 +3880,8 @@ void trash_galaxy(galaxy *gal, int info) {
   free(gal->comp_epicycle);
   free(gal->comp_eddington);
   free(gal->comp_eddington_gauss);
+  free(gal->comp_eddington_beta);
+  free(gal->comp_eddington_ra);
   free(gal->comp_metal_gradient);
   free(gal->comp_excavate);
   free(gal->comp_sfr);

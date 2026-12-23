@@ -462,7 +462,7 @@ int parse_galaxy_file(galaxy *gal, char *fname) {
 #define STRING 2
 #define INT 3
 #define LONG 4
-#define MAXTAGS 111 * AllVars.MaxCompNumber + 4 * AllVars.MaxNlevel + 18
+#define MAXTAGS 113 * AllVars.MaxCompNumber + 4 * AllVars.MaxNlevel + 18
 
   FILE *fd;
   int i, j, n;
@@ -1330,6 +1330,22 @@ int parse_galaxy_file(galaxy *gal, char *fname) {
     read[nt] = 0;
     mandatory[nt] = 0;
     id[nt++] = INT;
+
+    n = sprintf(temp_tag, "eddington_beta%d", j + 1);
+    strcpy(tag[nt], temp_tag);
+    gal->comp_eddington_beta[j] = 0.;
+    addr[nt] = &gal->comp_eddington_beta[j];
+    read[nt] = 0;
+    mandatory[nt] = 0;
+    id[nt++] = DOUBLE;
+
+    n = sprintf(temp_tag, "eddington_ra%d", j + 1);
+    strcpy(tag[nt], temp_tag);
+    gal->comp_eddington_ra[j] = 0.;
+    addr[nt] = &gal->comp_eddington_ra[j];
+    read[nt] = 0;
+    mandatory[nt] = 0;
+    id[nt++] = DOUBLE;
 
     n = sprintf(temp_tag, "metal_gradient%d", j + 1);
     strcpy(tag[nt], temp_tag);
