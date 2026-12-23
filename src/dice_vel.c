@@ -627,8 +627,8 @@ void fill_eddington_df(galaxy *gal, int component) {
         dmr[n] += gal->mass[i] / gal->r_sph[i];
       }
     }
-    // Enclosed mass and outer sum of m/r of the other components, exact at
-    // every EDDINGTON_NSMOOTH-th radius and linear in between: removes the
+    // Enclosed mass of the other components, exact at every
+    // EDDINGTON_NSMOOTH-th radius and linear in between: removes the
     // particle shot noise in psi(r), which would otherwise wiggle f(E) at high
     // binding energies
     for (k = 1; k < nbin; k++)
@@ -644,8 +644,12 @@ void fill_eddington_df(galaxy *gal, int component) {
       if (k == n)
         continue;
       dm[k] = interpol(n, c, k, dm[n], dm[c]);
-      dmr[k] = interpol(n, c, k, dmr[n], dmr[c]);
     }
+    // Outer sum of m/r from the interpolated mass, so that psi(r) is the
+    // potential of dm (separate interpolations give a spurious f(E) < 0)
+    for (k = nbin - 2; k >= 0; k--)
+      dmr[k] = dmr[k + 1] + 0.5 * (1.0 / rad[k] + 1.0 / rad[k + 1]) *
+                                (dm[k + 1] - dm[k]);
     m_halo = 4.0 / 3.0 * pi * nu[0] * pow(rad[0], 3.0);
     for (k = 0; k < nbin; k++) {
       if (k > 0)
